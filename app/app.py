@@ -1,4 +1,4 @@
-﻿"""Rewind - Database Time Machine & Recovery System (Streamlit GUI).
+"""Rewind - Database Time Machine & Recovery System (Streamlit GUI).
 Users log in with their ORACLE credentials, so every change is attributed to the real DB user.
 Run:  streamlit run app.py
 """
@@ -230,6 +230,9 @@ def suspicious(conn):
                 db_error(e)
 def recovery(conn):
     st.header("Record Recovery")
+    if "flash" in st.session_state:
+        st.success(st.session_state.pop("flash"))
+
     st.subheader("Restore an updated value")
     df = query(conn, f"SELECT audit_id, record_id, column_name, old_value, new_value, changed_by, changed_on "
                      f"FROM {S}.audit_log WHERE operation='UPDATE' AND table_name='EMPLOYEES' AND is_restored='N' "
@@ -242,8 +245,11 @@ def recovery(conn):
             try:
                 with conn.cursor() as cur:
                     cur.callproc(f"{S}.rewind_pkg.restore_value", [int(pick)])
-                st.success(f"Change #{pick} restored.")
+                conn.commit()
+                st.session_state["flash"] = f"Change #{pick} restored."
+                st.rerun()
             except oracledb.DatabaseError as e:
+                conn.rollback()
                 db_error(e)
 
     st.subheader("Restore a deleted employee")
@@ -258,8 +264,11 @@ def recovery(conn):
             try:
                 with conn.cursor() as cur:
                     cur.callproc(f"{S}.rewind_pkg.restore_deleted", [grp])
-                st.success("Employee restored.")
+                conn.commit()
+                st.session_state["flash"] = "Employee restored."
+                st.rerun()
             except oracledb.DatabaseError as e:
+                conn.rollback()
                 db_error(e)
 
     st.subheader("Undo an inserted employee")
@@ -274,8 +283,11 @@ def recovery(conn):
             try:
                 with conn.cursor() as cur:
                     cur.callproc(f"{S}.rewind_pkg.restore_inserted", [grp_insert])
-                st.success("Inserted employee undone.")
+                conn.commit()
+                st.session_state["flash"] = "Inserted employee undone."
+                st.rerun()
             except oracledb.DatabaseError as e:
+                conn.rollback()
                 db_error(e)
 
 def activity_report(conn):
@@ -379,29 +391,54 @@ def simulate(conn):
     st.caption("Use this page to create changes that Rewind will record, e.g. set a wrong salary.")
     emps = query(conn, f"SELECT emp_id, emp_name, job_title, salary FROM {S}.employees ORDER BY emp_id")
     st.dataframe(emps, width="stretch", hide_index=True)
-    if emps.empty:
-        return
-    emp = st.selectbox("Employee", emps.emp_id.tolist())
-    sal = st.number_input("New salary", min_value=0.0, value=float(emps[emps.emp_id == emp].salary.iloc[0]), step=1000.0)
-    c1, c2 = st.columns(2)
-    if c1.button("Update salary"):
-        try:
-            with conn.cursor() as cur:
-                cur.execute(f"UPDATE {S}.employees SET salary=:s WHERE emp_id=:e", {"s": sal, "e": int(emp)})
-            conn.commit()
-            st.success("Salary updated.")
-        except oracledb.DatabaseError as e:
-            conn.rollback()
-            db_error(e)
-    if c2.button("Delete employee"):
-        try:
-            with conn.cursor() as cur:
-                cur.execute(f"DELETE FROM {S}.employees WHERE emp_id=:e", {"e": int(emp)})
-            conn.commit()
-            st.success("Employee deleted.")
-        except oracledb.DatabaseError as e:
-            conn.rollback()
-            db_error(e)
+    if not emps.empty:
+        emp = st.selectbox("Employee", emps.emp_id.tolist())
+        sal = st.number_input("New salary", min_value=0.0, value=float(emps[emps.emp_id == emp].salary.iloc[0]), step=1000.0)
+        c1, c2 = st.columns(2)
+        if c1.button("Update salary"):
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(f"UPDATE {S}.employees SET salary=:s WHERE emp_id=:e", {"s": sal, "e": int(emp)})
+                conn.commit()
+                st.success("Salary updated.")
+            except oracledb.DatabaseError as e:
+                conn.rollback()
+                db_error(e)
+        if c2.button("Delete employee"):
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(f"DELETE FROM {S}.employees WHERE emp_id=:e", {"e": int(emp)})
+                conn.commit()
+                st.success("Employee deleted.")
+            except oracledb.DatabaseError as e:
+                conn.rollback()
+                db_error(e)
+
+    st.divider()
+    st.subheader("Add employee")
+    with st.form("add_emp_form", clear_on_submit=True):
+        n_id = st.number_input("Employee ID", min_value=1, step=1)
+        n_name = st.text_input("Name")
+        n_job = st.text_input("Job title")
+        n_sal = st.number_input("Salary", min_value=0.0, step=100.0)
+        n_dept = st.selectbox("Department", [10, 20, 30, 40, 50])
+        add_clicked = st.form_submit_button("Add employee")
+    if add_clicked:
+        if not n_name.strip() or not n_job.strip():
+            st.error("Name and job title are required.")
+        else:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        f"INSERT INTO {S}.employees (emp_id, emp_name, job_title, salary, dept_id) "
+                        "VALUES (:i, :n, :j, :s, :d)",
+                        {"i": int(n_id), "n": n_name.strip(), "j": n_job.strip(),
+                         "s": float(n_sal), "d": int(n_dept)})
+                conn.commit()
+                st.success("Employee added. Now open Record Recovery to undo it.")
+            except oracledb.DatabaseError as e:
+                conn.rollback()
+                db_error(e)
 
 
 PAGE_FUNCS = {
